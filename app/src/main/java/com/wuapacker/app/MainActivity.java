@@ -12,6 +12,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -29,10 +30,12 @@ public class MainActivity extends AppCompatActivity {
     public native void cancelPacking();
 
     private EditText inputEdit;
+    private EditText outputEdit;
     private ProgressBar progressBar;
     private TextView statusText;
     private TextView logText;
     private volatile boolean isPacking = false;
+    private boolean pickingOutputFolder = false;
     private ActivityResultLauncher<Intent> folderPickerLauncher;
 
     @Override
@@ -48,11 +51,20 @@ public class MainActivity extends AppCompatActivity {
 
         inputEdit = findViewById(R.id.inputPath);
         Button browseBtn = findViewById(R.id.browseButton);
+        Switch altOutputSwitch = findViewById(R.id.altOutputSwitch);
+        LinearLayout outputPathContainer = findViewById(R.id.outputPathContainer);
+        outputEdit = findViewById(R.id.outputPath);
+        Button browseOutputBtn = findViewById(R.id.browseOutputButton);
         Button packBtn = findViewById(R.id.packButton);
         Switch deleteOldSwitch = findViewById(R.id.deleteOldSwitch);
         progressBar = findViewById(R.id.progressBar);
         statusText = findViewById(R.id.statusText);
         logText = findViewById(R.id.logText);
+
+        outputPathContainer.setVisibility(altOutputSwitch.isChecked() ? View.VISIBLE : View.GONE);
+        altOutputSwitch.setOnCheckedChangeListener((buttonView, isChecked) -> {
+            outputPathContainer.setVisibility(isChecked ? View.VISIBLE : View.GONE);
+        });
 
         folderPickerLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
@@ -62,7 +74,11 @@ public class MainActivity extends AppCompatActivity {
                         if (treeUri != null) {
                             String resolvedPath = resolveTreeUriToPath(treeUri);
                             if (resolvedPath != null) {
-                                inputEdit.setText(resolvedPath);
+                                if (pickingOutputFolder) {
+                                    outputEdit.setText(resolvedPath);
+                                } else {
+                                    inputEdit.setText(resolvedPath);
+                                }
                             } else {
                                 statusText.setText("Could not resolve folder path. Please type it manually.");
                             }
@@ -72,6 +88,13 @@ public class MainActivity extends AppCompatActivity {
         );
 
         browseBtn.setOnClickListener(v -> {
+            pickingOutputFolder = false;
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            folderPickerLauncher.launch(intent);
+        });
+
+        browseOutputBtn.setOnClickListener(v -> {
+            pickingOutputFolder = true;
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             folderPickerLauncher.launch(intent);
         });
@@ -97,12 +120,34 @@ public class MainActivity extends AppCompatActivity {
             }
 
             final String inPath = rawPath;
-            final String outPath = inPath + ".wua";
+            final String outPath;
+
+            if (altOutputSwitch.isChecked()) {
+                String rawOutDir = outputEdit.getText().toString().trim();
+                while (rawOutDir.endsWith("/") && rawOutDir.length() > 1) {
+                    rawOutDir = rawOutDir.substring(0, rawOutDir.length() - 1);
+                }
+                if (rawOutDir.isEmpty()) {
+                    statusText.setText("Please select or enter an alternative output folder.");
+                    return;
+                }
+                String folderName = new File(inPath).getName();
+                if (folderName.isEmpty()) {
+                    folderName = "archive";
+                }
+                outPath = rawOutDir + "/" + folderName + ".wua";
+            } else {
+                outPath = inPath + ".wua";
+            }
+
             final boolean deleteOld = deleteOldSwitch.isChecked();
 
             isPacking = true;
             packBtn.setText("Cancel");
             browseBtn.setEnabled(false);
+            altOutputSwitch.setEnabled(false);
+            outputEdit.setEnabled(false);
+            browseOutputBtn.setEnabled(false);
             deleteOldSwitch.setEnabled(false);
             inputEdit.setEnabled(false);
             progressBar.setVisibility(View.VISIBLE);
@@ -130,6 +175,9 @@ public class MainActivity extends AppCompatActivity {
                     packBtn.setText("Pack into .WUA");
                     packBtn.setEnabled(true);
                     browseBtn.setEnabled(true);
+                    altOutputSwitch.setEnabled(true);
+                    outputEdit.setEnabled(true);
+                    browseOutputBtn.setEnabled(true);
                     deleteOldSwitch.setEnabled(true);
                     inputEdit.setEnabled(true);
                     if (finalResult.startsWith("Success")) {

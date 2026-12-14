@@ -17,6 +17,10 @@
 #include <vector>
 #include "zarchive/zarchivewriter.h"
 
+#ifndef O_LARGEFILE
+#define O_LARGEFILE 0
+#endif
+
 namespace fs = std::filesystem;
 
 static std::atomic<bool> g_cancelRequested{false};
@@ -168,11 +172,11 @@ struct WriterContext {
     }
 };
 
-static void cbNewOutputFile(const int32_t partIndex, void* ctx) {
+static void cbNewOutputFile(const int32_t /* partIndex */, void* ctx) {
     auto* wctx = static_cast<WriterContext*>(ctx);
-    if (partIndex == 0) {
+    if (wctx->fd < 0 && !wctx->error) {
         errno = 0;
-        wctx->fd = ::open(wctx->outPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        wctx->fd = ::open(wctx->outPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_LARGEFILE, 0666);
         if (wctx->fd < 0) {
             int err = errno;
             wctx->error = true;
@@ -183,7 +187,12 @@ static void cbNewOutputFile(const int32_t partIndex, void* ctx) {
 
 static void cbWriteOutputData(const void* data, size_t length, void* ctx) {
     auto* wctx = static_cast<WriterContext*>(ctx);
-    if (wctx->error || wctx->fd < 0 || length == 0) return;
+    if (wctx->error || length == 0) return;
+    if (wctx->fd < 0) {
+        wctx->error = true;
+        wctx->errorMsg = "Output file was never opened for writing";
+        return;
+    }
 
     const char* src = static_cast<const char*>(data);
     if (length >= wctx->outBuf.size()) {
