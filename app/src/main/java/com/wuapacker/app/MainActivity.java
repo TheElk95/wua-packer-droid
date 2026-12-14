@@ -31,6 +31,7 @@ public class MainActivity extends AppCompatActivity {
     private EditText inputEdit;
     private ProgressBar progressBar;
     private TextView statusText;
+    private TextView logText;
     private volatile boolean isPacking = false;
     private ActivityResultLauncher<Intent> folderPickerLauncher;
 
@@ -51,6 +52,7 @@ public class MainActivity extends AppCompatActivity {
         Switch deleteOldSwitch = findViewById(R.id.deleteOldSwitch);
         progressBar = findViewById(R.id.progressBar);
         statusText = findViewById(R.id.statusText);
+        logText = findViewById(R.id.logText);
 
         folderPickerLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
@@ -80,6 +82,7 @@ public class MainActivity extends AppCompatActivity {
                 packBtn.setEnabled(false);
                 packBtn.setText("Stopping...");
                 statusText.setText("Cancelling and cleaning up...");
+                logText.setText("Stopping compression loop...");
                 return;
             }
 
@@ -105,12 +108,14 @@ public class MainActivity extends AppCompatActivity {
             progressBar.setVisibility(View.VISIBLE);
             progressBar.setProgress(0);
             statusText.setText("Scanning folder...");
+            logText.setText("Starting scan...");
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
             new Thread(() -> {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
                 String result = packFolderToWua(inPath, outPath);
                 if (result.startsWith("Success") && deleteOld) {
+                    updateLog("Deleting old source folder...");
                     boolean deleted = deleteRecursive(new File(inPath));
                     if (deleted) {
                         result += "\nOld folder deleted.";
@@ -129,8 +134,10 @@ public class MainActivity extends AppCompatActivity {
                     inputEdit.setEnabled(true);
                     if (finalResult.startsWith("Success")) {
                         progressBar.setProgress(100);
+                        logText.setText("Done.");
                     } else {
                         progressBar.setVisibility(View.GONE);
+                        logText.setText("");
                     }
                     statusText.setText(finalResult);
                 });
@@ -143,6 +150,14 @@ public class MainActivity extends AppCompatActivity {
             if (isPacking) {
                 progressBar.setProgress(percent);
                 statusText.setText(message);
+            }
+        });
+    }
+
+    public void updateLog(String line) {
+        runOnUiThread(() -> {
+            if (isPacking) {
+                logText.setText(line);
             }
         });
     }

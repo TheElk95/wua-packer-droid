@@ -13,13 +13,12 @@ namespace fs = std::filesystem;
 static std::atomic<bool> g_cancelRequested{false};
 
 struct WriterContext {
-    // outBuf MUST be declared before outFile so outFile closes/destructs first
     std::vector<char> outBuf;
     std::ofstream outFile;
     std::string outPath;
     bool error = false;
 
-    WriterContext() : outBuf(4 * 1024 * 1024) {} // 4 MB write buffer
+    WriterContext() : outBuf(4 * 1024 * 1024) {}
 };
 
 static void cbNewOutputFile(const int32_t partIndex, void* ctx) {
@@ -66,6 +65,14 @@ static std::string formatEta(double seconds) {
     return std::string(buf);
 }
 
+static void sendLog(JNIEnv* env, jobject thiz, jmethodID logMethod, const std::string& text) {
+    if (logMethod != nullptr) {
+        jstring jText = env->NewStringUTF(text.c_str());
+        env->CallVoidMethod(thiz, logMethod, jText);
+        env->DeleteLocalRef(jText);
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_wuapacker_app_MainActivity_cancelPacking(JNIEnv* /* env */, jobject /* this */) {
     g_cancelRequested.store(true);
@@ -90,8 +97,10 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
 
     jclass cls = env->GetObjectClass(thiz);
     jmethodID progressMethod = env->GetMethodID(cls, "updateProgress", "(ILjava/lang/String;)V");
+    jmethodID logMethod = env->GetMethodID(cls, "updateLog", "(Ljava/lang/String;)V");
 
     uint64_t totalBytes = 0;
+    auto lastLogUpdate = std::chrono::steady_clock::now();
     try {
         for (const auto& entry : fs::recursive_directory_iterator(inputDir)) {
             if (g_cancelRequested.load()) {
@@ -99,6 +108,12 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
             }
             if (entry.is_regular_file()) {
                 totalBytes += entry.file_size();
+                auto now = std::chrono::steady_clock::now();
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastLogUpdate).count() >= 150) {
+                    lastLogUpdate = now;
+                    std::string relPath = fs::relative(entry.path(), inputDir).generic_string();
+                    sendLog(env, thiz, logMethod, "Scanning: " + relPath);
+                }
             }
         }
     } catch (const std::exception& e) {
@@ -115,10 +130,11 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
             return env->NewStringUTF("Error: Could not create output file. Check storage permissions.");
         }
 
-        std::vector<char> buffer(4 * 1024 * 1024); // 4 MB read buffer
+        std::vector<char> buffer(4 * 1024 * 1024);
         uint64_t processedBytes = 0;
         auto startTime = std::chrono::steady_clock::now();
         auto lastUpdate = startTime;
+        lastLogUpdate = startTime;
 
         for (const auto& entry : fs::recursive_directory_iterator(inputDir)) {
             if (g_cancelRequested.load()) {
@@ -130,6 +146,12 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
             if (entry.is_directory()) {
                 writer.MakeDir(relPath.c_str(), false);
             } else if (entry.is_regular_file()) {
+                auto nowLog = std::chrono::steady_clock::now();
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(nowLog - lastLogUpdate).count() >= 150) {
+                    lastLogUpdate = nowLog;
+                    sendLog(env, thiz, logMethod, "Packing: " + relPath);
+                }
+
                 if (!writer.StartNewFile(relPath.c_str())) {
                     ctx.error = true;
                     ctx.outFile.close();
@@ -178,6 +200,7 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
 
         if (cancelled) {
             ctx.error = true;
+            sendLog(env, thiz, logMethod, "Closing and removing incomplete .wua file...");
             ctx.outFile.close();
         } else {
             if (progressMethod != nullptr) {
@@ -185,7 +208,11 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
                 env->CallVoidMethod(thiz, progressMethod, 99, jMsg);
                 env->DeleteLocalRef(jMsg);
             }
+            sendLog(env, thiz, logMethod, "Finalizing: Writing file tree, offset table & SHA-256 footer...");
             writer.Finalize();
+
+            sendLog(env, thiz, logMethod, "Syncing to storage (may take a moment on SD cards)...");
+            ctx.outFile.flush();
             ctx.outFile.close();
         }
     } catch (const std::exception& e) {
