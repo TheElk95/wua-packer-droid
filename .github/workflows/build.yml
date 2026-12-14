@@ -1,9 +1,13 @@
-name: Build Universal APK
+name: Build & Release Universal APK
 
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*" ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -27,8 +31,23 @@ jobs:
       - name: Build Universal APK
         run: gradle assembleDebug
 
-      - name: Upload APK
+      - name: Rename APK
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+            VERSION="dev"
+          fi
+          cp app/build/outputs/apk/debug/app-debug.apk "WUA-Packer-${VERSION}.apk"
+
+      - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
           name: WUA-Packer-Universal-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: WUA-Packer-*.apk
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: WUA-Packer-*.apk
