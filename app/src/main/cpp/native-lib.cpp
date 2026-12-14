@@ -1,7 +1,9 @@
 #include <jni.h>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -16,18 +18,38 @@ struct WriterContext {
     std::vector<char> outBuf;
     std::ofstream outFile;
     std::string outPath;
+    std::string errorMsg;
     bool error = false;
 
     WriterContext() : outBuf(8 * 1024 * 1024) {}
 };
 
+static std::string describeErrno(int err) {
+    if (err == EFBIG) {
+        return "File too large for storage format (FAT32 SD cards have a 4 GB max file limit)";
+    }
+    if (err == ENOSPC) {
+        return "Not enough free storage space";
+    }
+    if (err == EACCES || err == EPERM || err == EROFS) {
+        return std::string("Permission denied or read-only storage (") + std::strerror(err) + ")";
+    }
+    if (err != 0) {
+        return std::string(std::strerror(err)) + " (errno " + std::to_string(err) + ")";
+    }
+    return "Unknown I/O write error";
+}
+
 static void cbNewOutputFile(const int32_t partIndex, void* ctx) {
     auto* wctx = static_cast<WriterContext*>(ctx);
     if (partIndex == 0) {
+        errno = 0;
         wctx->outFile.rdbuf()->pubsetbuf(wctx->outBuf.data(), static_cast<std::streamsize>(wctx->outBuf.size()));
         wctx->outFile.open(wctx->outPath, std::ios::binary | std::ios::trunc);
         if (!wctx->outFile.is_open()) {
+            int err = errno;
             wctx->error = true;
+            wctx->errorMsg = "Could not create file: " + describeErrno(err);
         }
     }
 }
@@ -35,7 +57,13 @@ static void cbNewOutputFile(const int32_t partIndex, void* ctx) {
 static void cbWriteOutputData(const void* data, size_t length, void* ctx) {
     auto* wctx = static_cast<WriterContext*>(ctx);
     if (!wctx->error && wctx->outFile.is_open()) {
+        errno = 0;
         wctx->outFile.write(static_cast<const char*>(data), static_cast<std::streamsize>(length));
+        if (!wctx->outFile) {
+            int err = errno;
+            wctx->error = true;
+            wctx->errorMsg = "Write failed: " + describeErrno(err);
+        }
     }
 }
 
@@ -92,7 +120,7 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
     env->ReleaseStringUTFChars(jOutputFile, outputFileCStr);
 
     if (!fs::exists(inputDir) || !fs::is_directory(inputDir)) {
-        return env->NewStringUTF("Error: Input folder does not exist.");
+        return env->NewStringUTF(("Error: Input folder does not exist:\n" + inputDir).c_str());
     }
 
     jclass cls = env->GetObjectClass(thiz);
@@ -120,6 +148,10 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
         return env->NewStringUTF((std::string("Scan error: ") + e.what()).c_str());
     }
 
+    if (totalBytes == 0) {
+        return env->NewStringUTF(("Error: No files found inside:\n" + inputDir).c_str());
+    }
+
     WriterContext ctx;
     ctx.outPath = outputFile;
     bool cancelled = false;
@@ -127,7 +159,7 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
     try {
         ZArchiveWriter writer(cbNewOutputFile, cbWriteOutputData, &ctx);
         if (ctx.error) {
-            return env->NewStringUTF("Error: Could not create output file. Check storage permissions.");
+            return env->NewStringUTF(("Error: " + ctx.errorMsg + "\nTarget: " + outputFile).c_str());
         }
 
         std::vector<char> buffer(8 * 1024 * 1024);
@@ -139,6 +171,9 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
         for (const auto& entry : fs::recursive_directory_iterator(inputDir)) {
             if (g_cancelRequested.load()) {
                 cancelled = true;
+                break;
+            }
+            if (ctx.error) {
                 break;
             }
 
@@ -154,14 +189,23 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
 
                 if (!writer.StartNewFile(relPath.c_str())) {
                     ctx.error = true;
-                    ctx.outFile.close();
-                    return env->NewStringUTF(("Error: Failed to add file " + relPath).c_str());
+                    ctx.errorMsg = "Failed to add file " + relPath;
+                    break;
                 }
 
                 std::ifstream inFile(entry.path(), std::ios::binary);
+                if (!inFile.is_open()) {
+                    ctx.error = true;
+                    ctx.errorMsg = "Could not read input file: " + relPath;
+                    break;
+                }
+
                 while (inFile) {
                     if (g_cancelRequested.load()) {
                         cancelled = true;
+                        break;
+                    }
+                    if (ctx.error) {
                         break;
                     }
 
@@ -169,6 +213,9 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
                     std::streamsize bytesRead = inFile.gcount();
                     if (bytesRead > 0) {
                         writer.AppendData(buffer.data(), static_cast<size_t>(bytesRead));
+                        if (ctx.error) {
+                            break;
+                        }
                         processedBytes += static_cast<uint64_t>(bytesRead);
 
                         auto now = std::chrono::steady_clock::now();
@@ -194,13 +241,15 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
                         }
                     }
                 }
-                if (cancelled) break;
+                if (cancelled || ctx.error) break;
             }
         }
 
         if (cancelled) {
-            ctx.error = true;
             sendLog(env, thiz, logMethod, "Closing and removing incomplete .wua file...");
+            ctx.outFile.close();
+        } else if (ctx.error) {
+            sendLog(env, thiz, logMethod, "Write error detected, cleaning up...");
             ctx.outFile.close();
         } else {
             if (progressMethod != nullptr) {
@@ -211,14 +260,29 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
             sendLog(env, thiz, logMethod, "Finalizing: Writing file tree, offset table & SHA-256 footer...");
             writer.Finalize();
 
-            sendLog(env, thiz, logMethod, "Syncing to storage (may take a moment on SD cards)...");
-            ctx.outFile.flush();
+            if (!ctx.error) {
+                sendLog(env, thiz, logMethod, "Syncing to storage (may take a moment on SD cards)...");
+                errno = 0;
+                ctx.outFile.flush();
+                if (!ctx.outFile) {
+                    int err = errno;
+                    ctx.error = true;
+                    ctx.errorMsg = "Flush failed: " + describeErrno(err);
+                }
+            }
+
+            errno = 0;
             ctx.outFile.close();
+            if (!ctx.error && ctx.outFile.fail()) {
+                int err = errno;
+                ctx.error = true;
+                ctx.errorMsg = "Close/sync failed: " + describeErrno(err);
+            }
         }
     } catch (const std::exception& e) {
         ctx.error = true;
+        ctx.errorMsg = std::string("Exception: ") + e.what();
         ctx.outFile.close();
-        return env->NewStringUTF((std::string("Exception: ") + e.what()).c_str());
     }
 
     if (cancelled) {
@@ -227,5 +291,21 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
         return env->NewStringUTF("Cancelled. Incomplete .wua file removed.");
     }
 
-    return env->NewStringUTF("Success! .wua archive created.");
+    if (ctx.error) {
+        std::error_code ec;
+        fs::remove(outputFile, ec);
+        return env->NewStringUTF(("Error: " + ctx.errorMsg + "\nTarget: " + outputFile).c_str());
+    }
+
+    std::error_code ec;
+    if (!fs::exists(outputFile, ec) || ec) {
+        return env->NewStringUTF(("Error: Output file was not found after writing:\n" + outputFile).c_str());
+    }
+    uint64_t finalSize = fs::file_size(outputFile, ec);
+    if (ec || finalSize == 0) {
+        return env->NewStringUTF(("Error: Output file is empty (0 bytes):\n" + outputFile).c_str());
+    }
+
+    std::string successMsg = "Success! Saved (" + formatSize(finalSize) + ") to:\n" + outputFile;
+    return env->NewStringUTF(successMsg.c_str());
 }
