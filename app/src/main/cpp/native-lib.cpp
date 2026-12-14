@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <sys/statfs.h>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -26,7 +27,7 @@ struct WriterContext {
 
 static std::string describeErrno(int err) {
     if (err == EFBIG) {
-        return "File too large for storage format (FAT32 SD cards have a 4 GB max file limit)";
+        return "File too large for storage format (FAT32 SD cards have a 4 GB max file limit — format as exFAT on PC or use Alternative output path)";
     }
     if (err == ENOSPC) {
         return "Not enough free storage space";
@@ -123,6 +124,13 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
         return env->NewStringUTF(("Error: Input folder does not exist:\n" + inputDir).c_str());
     }
 
+    // Prevent infinite loop if output file is placed inside the input folder
+    std::string normIn = fs::path(inputDir).lexically_normal().generic_string();
+    std::string normOut = fs::path(outputFile).lexically_normal().generic_string();
+    if (normOut.rfind(normIn + "/", 0) == 0) {
+        return env->NewStringUTF("Error: Output folder cannot be inside the input game folder.");
+    }
+
     jclass cls = env->GetObjectClass(thiz);
     jmethodID progressMethod = env->GetMethodID(cls, "updateProgress", "(ILjava/lang/String;)V");
     jmethodID logMethod = env->GetMethodID(cls, "updateLog", "(Ljava/lang/String;)V");
@@ -130,12 +138,15 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
     uint64_t totalBytes = 0;
     auto lastLogUpdate = std::chrono::steady_clock::now();
     try {
-        for (const auto& entry : fs::recursive_directory_iterator(inputDir)) {
+        for (const auto& entry : fs::recursive_directory_iterator(
+                 inputDir, fs::directory_options::skip_permission_denied)) {
             if (g_cancelRequested.load()) {
                 return env->NewStringUTF("Cancelled.");
             }
             if (entry.is_regular_file()) {
-                totalBytes += entry.file_size();
+                std::error_code ec;
+                uint64_t sz = entry.file_size(ec);
+                if (!ec) totalBytes += sz;
                 auto now = std::chrono::steady_clock::now();
                 if (std::chrono::duration_cast<std::chrono::milliseconds>(now - lastLogUpdate).count() >= 150) {
                     lastLogUpdate = now;
@@ -150,6 +161,24 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
 
     if (totalBytes == 0) {
         return env->NewStringUTF(("Error: No files found inside:\n" + inputDir).c_str());
+    }
+
+    // Pre-flight check: detect FAT32 4 GB limit and low free space on output drive
+    std::string outParent = fs::path(outputFile).parent_path().string();
+    struct statfs st{};
+    if (!outParent.empty() && statfs(outParent.c_str(), &st) == 0) {
+        uint64_t availBytes = static_cast<uint64_t>(st.f_bavail) * static_cast<uint64_t>(st.f_bsize);
+        // 0x4d44 = MSDOS_SUPER_MAGIC (FAT32 / vfat)
+        if (st.f_type == 0x4d44 && totalBytes > (4ULL * 1024 * 1024 * 1024)) {
+            return env->NewStringUTF(
+                "Error: Output drive is formatted as FAT32 (4 GB max file size).\n"
+                "Format your SD card as exFAT on a PC, or enable 'Alternative output path' to save to internal storage.");
+        }
+        if (availBytes < (totalBytes / 2) && availBytes < (512ULL * 1024 * 1024)) {
+            std::string spaceErr = "Error: Very low free space on output drive (" +
+                                   formatSize(availBytes) + " free). Free up space or pick another folder.";
+            return env->NewStringUTF(spaceErr.c_str());
+        }
     }
 
     WriterContext ctx;
@@ -168,7 +197,8 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
         auto lastUpdate = startTime;
         lastLogUpdate = startTime;
 
-        for (const auto& entry : fs::recursive_directory_iterator(inputDir)) {
+        for (const auto& entry : fs::recursive_directory_iterator(
+                 inputDir, fs::directory_options::skip_permission_denied)) {
             if (g_cancelRequested.load()) {
                 cancelled = true;
                 break;
