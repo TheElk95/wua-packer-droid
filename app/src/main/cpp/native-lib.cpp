@@ -18,7 +18,7 @@ struct WriterContext {
     std::string outPath;
     bool error = false;
 
-    WriterContext() : outBuf(4 * 1024 * 1024) {}
+    WriterContext() : outBuf(8 * 1024 * 1024) {}
 };
 
 static void cbNewOutputFile(const int32_t partIndex, void* ctx) {
@@ -130,7 +130,7 @@ Java_com_wuapacker_app_MainActivity_packFolderToWua(
             return env->NewStringUTF("Error: Could not create output file. Check storage permissions.");
         }
 
-        std::vector<char> buffer(4 * 1024 * 1024);
+        std::vector<char> buffer(8 * 1024 * 1024);
         uint64_t processedBytes = 0;
         auto startTime = std::chrono::steady_clock::now();
         auto lastUpdate = startTime;

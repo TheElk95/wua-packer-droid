@@ -112,7 +112,7 @@ public class MainActivity extends AppCompatActivity {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
             new Thread(() -> {
-                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND);
+                Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT);
                 String result = packFolderToWua(inPath, outPath);
                 if (result.startsWith("Success") && deleteOld) {
                     updateLog("Deleting old source folder...");
