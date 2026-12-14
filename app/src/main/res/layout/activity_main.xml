@@ -8,8 +8,16 @@
     <TextView
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Folder Path (this is where all three: updates, DLC, and main game are located)"
+        android:text="Game Folder Path (e.g. Wii U/Breath of the Wild)"
         android:textSize="14sp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:text="Put your Base Game, Update, and DLC subfolders inside one game folder. Subfolder names don't matter — they are auto-detected via meta.xml."
+        android:textColor="#888888"
+        android:textSize="12sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -23,7 +31,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:hint="/storage/emulated/0/WiiU/GameFolder"
+            android:hint="/storage/emulated/0/ROMs/Wii U/Breath of the Wild"
             android:inputType="textUri" />
 
         <Button
@@ -34,18 +42,59 @@
             android:text="Browse" />
     </LinearLayout>
 
+    <Switch
+        android:id="@+id/altOutputSwitch"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:text="Alternative output path"
+        android:textSize="15sp" />
+
+    <TextView
+        android:id="@+id/altOutputHint"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Default: saves next to the selected game folder."
+        android:textColor="#888888"
+        android:textSize="12sp" />
+
+    <LinearLayout
+        android:id="@+id/outputPathContainer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:visibility="gone">
+
+        <EditText
+            android:id="@+id/outputPath"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:hint="/storage/emulated/0/WiiU_Output"
+            android:inputType="textUri" />
+
+        <Button
+            android:id="@+id/browseOutputButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:text="Browse" />
+    </LinearLayout>
+
     <Button
         android:id="@+id/packButton"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="24dp"
+        android:layout_marginTop="20dp"
         android:text="Pack into .WUA" />
 
     <Switch
         android:id="@+id/deleteOldSwitch"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
+        android:layout_marginTop="14dp"
         android:text="Delete old files"
         android:textSize="15sp" />
 
